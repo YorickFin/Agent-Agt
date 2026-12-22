@@ -1,7 +1,7 @@
 {
   "name": "agent-agt",
-  "version": "3.2.1",
-  "description": "Agent-Agt v3 共享数据安装器：复制 reference / 模板 / 能力档案模板；Skill 安装与卸载交给 npx skills 或 gh skill",
+  "version": "3.3.0",
+  "description": "Agent-Agt v3 CLI：安装共享数据，并提供项目级初始化、建档、记录与校验护栏",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -16,6 +16,7 @@
   },
   "files": [
     "index.js",
+    "lib",
     "package.json",
     "assets"
   ],
@@ -23,7 +24,8 @@
     "node": ">=18"
   },
   "scripts": {
-    "prepack": "node scripts/prepack.js"
+    "prepack": "node scripts/prepack.js",
+    "test": "node --test test/cli.test.js"
   },
   "packageManager": "pnpm@10.33.2"
 }

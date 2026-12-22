@@ -2,216 +2,295 @@
 'use strict';
 
 /**
- * Agent-Agt v3 安装器
+ * Agent-Agt v3 CLI
  *
- * 边界：只把共享数据（references / templates / hosts）复制到 <root>/.agent-agt，
- * 并写 install-state.json。
+ * 两类职责：
+ * 1. 全局共享数据安装（init）：references / templates / hosts
+ * 2. 项目级护栏：project init / profile init / new / record / verify / doctor
  *
- * 不安装 Skill、不创建链接、不删除任何文件。
- * Skill 的安装/更新/卸载交给上游 `npx skills`（vercel-labs/skills）或 `gh skill`。
+ * 只读写文件，不安装 Skill、不创建链接、不删除文件。
  */
 
-const fs = require('fs');
-const path = require('path');
 const os = require('os');
-const crypto = require('crypto');
-
+const path = require('path');
 const PKG = require('./package.json');
 
-const DATA_DIR = '.agent-agt';
+const { installShared } = require('./lib/install');
+const { projectInit, profileInit } = require('./lib/project');
+const { newFile } = require('./lib/newfile');
+const { record } = require('./lib/record');
+const { verify } = require('./lib/verify');
+const { doctor } = require('./lib/doctor');
+
 const SKILLS_REPO = 'YorickFin/Agent-Agt';
 
+const VALUE_OPTS = new Set([
+  'root', 'home', 'host', 'id', 'mode', 'task', 'title', 'track', 'round', 'version',
+  'scope', 'contract', 'pointers', 'artifacts', 'batch', 'handover-version', 'stage',
+  'event', 'contract-version', 'need', 'goal', 'non-goal', 'changes', 'evidence',
+  'conclusion', 'pending', 'rollback', 'commit',
+]);
+
+const BOOL_OPTS = new Set(['dry-run', 'force', 'json', 'quick', 'all']);
+
 function usage() {
-  console.log(`Agent-Agt v3.2 共享数据安装器 ${PKG.version}
+  console.log(`Agent-Agt v3.3 CLI ${PKG.version}
 
 用法：
-  agent-agt init [选项]
+  agent-agt <命令> [选项]
 
-选项：
-  --root <目录>   安装根目录（默认用户主目录，用于测试/隔离）
-  --dry-run       只打印将要执行的动作，不写任何文件
-  --force         覆盖用户已修改的文件（默认写 .new，不覆盖）
-  --help          显示帮助
+全局数据：
+  init                         安装共享数据到 ~/.agent-agt（references / templates / hosts）
+    --root <目录>              安装根目录（默认用户主目录）
+    --dry-run                  只打印动作，不写文件
+    --force                    覆盖用户改过的共享文件
 
-说明：
-  - 只复制 references / templates / hosts 到 <root>/${DATA_DIR} 并写 install-state.json
-  - 不安装 Skill、不创建链接、不删除任何文件
-  - Skill 由上游安装器管理：
-      npx skills add ${SKILLS_REPO} -g -a trae-cn
-      gh skill install ${SKILLS_REPO} --scope user --agent trae-cn
-  - 能力档案（${DATA_DIR}/能力档案/）永不覆盖
+项目护栏：
+  project init                 创建项目 .agent-agt/ 骨架
+  profile init                 生成 ~/.agent-agt/能力档案/<host>.md（confidence: 未验证）
+    --host <名称>              默认 agents；Trae CN 用 trae-cn
+    --force                    覆盖已有档案（先写 .bak）
+  new <kind>                   按模板生成元文件
+    kind: card | task | contract | relay | receipt | snapshot | handover
+    --mode L0-L4               card / task 必填
+    --task <kebab-slug>        task 必填
+    --track T-A                contract / relay / receipt
+    --round <N>                默认当前最大轮次
+    --version vN               默认 v1
+    --scope "a/**,b/**"        contract 必填
+    --contract <路径>          relay / receipt 可直接从契约派生
+    --artifacts "a,b"          receipt 产物列表
+    --stage 奠基|并行|收尾      handover 必填
+    --event <事件>             handover 必填
+    --batch <N>                snapshot 默认 1
+    --handover-version <N>     snapshot 默认最新交接手册
+  record                       追加台账条目（只追加，不改历史）
+    --mode L0-L4 --need "..."  必填
+    --goal --non-goal --changes --evidence --conclusion --pending --rollback --commit
+  verify [--quick|--all]       校验协议；默认 --quick
+    --quick                    只查能否开工
+    --all                      全量校验元文件
+    --json                     机器可读输出
+  doctor                       输出全局数据、能力档案、项目骨架与修复命令
+
+通用：
+  --root <目录>                项目根目录（默认当前目录）
+  --home <目录>                全局数据根（默认用户主目录）
+  --json                       机器可读输出
+  --help                       显示帮助
+
+Skill 由上游安装器管理：
+  npx skills add ${SKILLS_REPO} -g -a trae-cn
+  gh skill install ${SKILLS_REPO} --scope user --agent trae-cn
 `);
 }
 
 function parseArgs(argv) {
-  const out = { cmd: 'help', root: os.homedir(), dryRun: false, force: false };
-  let help = false;
+  const out = { cmd: 'help', sub: '', opts: {}, positionals: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--dry-run') out.dryRun = true;
-    else if (a === '--force') out.force = true;
-    else if (a === '--help' || a === '-h') help = true;
-    else if (a === '--root') {
-      const v = argv[++i];
-      if (!v) throw new Error('--root 缺少值');
-      out.root = v;
-    } else if (a.startsWith('-')) {
-      throw new Error(`未知参数：${a}`);
-    } else {
-      out.cmd = a;
+    if (a === '--') {
+      out.positionals.push(...argv.slice(i + 1));
+      break;
     }
+    if (a.startsWith('--')) {
+      const name = a.slice(2);
+      if (name === 'help') {
+        out.opts.help = true;
+        continue;
+      }
+      if (BOOL_OPTS.has(name)) {
+        out.opts[name] = true;
+        continue;
+      }
+      if (VALUE_OPTS.has(name)) {
+        const v = argv[++i];
+        if (v === undefined) throw new Error(`--${name} 缺少值`);
+        out.opts[name] = v;
+        continue;
+      }
+      throw new Error(`未知参数：${a}`);
+    }
+    if (a.startsWith('-') && a !== '-') throw new Error(`未知参数：${a}`);
+    out.positionals.push(a);
   }
-  if (help) out.cmd = 'help';
+  const [cmd, ...rest] = out.positionals;
+  out.cmd = cmd || 'help';
+  out.sub = rest[0] || '';
+  out.args = rest;
+  if (out.opts.help) out.cmd = 'help';
   return out;
 }
 
-/** 资产根：发布包用 assets/，仓库内直接用仓库根 */
-function resolveAssetRoot() {
-  const bundled = path.join(__dirname, 'assets');
-  if (fs.existsSync(bundled)) return bundled;
-  return path.resolve(__dirname, '..', '..');
+function resolveRoot(opts) {
+  return path.resolve(opts.root || process.cwd());
 }
 
-function sha256(file) {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+function resolveHome(opts) {
+  return path.resolve(opts.home || os.homedir());
 }
 
-function walk(dir, base, acc = []) {
-  if (!fs.existsSync(dir)) return acc;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const abs = path.join(dir, entry.name);
-    const rel = path.join(base, entry.name);
-    if (entry.isDirectory()) walk(abs, rel, acc);
-    else if (entry.isFile()) acc.push({ abs, rel });
-  }
-  return acc;
+function remediation(code) {
+  if (code.startsWith('GLOBAL_DATA')) return 'npx agent-agt init';
+  if (code === 'PROFILE_MISSING') return 'npx agent-agt profile init --host <宿主名>';
+  if (code.startsWith('PROJECT_')) return 'npx agent-agt project init';
+  if (code === 'GIT_MISSING') return '在该目录初始化 git 后重试';
+  return '按提示修改对应文件后重跑 npx agent-agt verify --all';
 }
 
-function readState(file) {
-  if (!fs.existsSync(file)) return { files: {} };
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return { files: {} };
-  }
-}
-
-function copyWithGuard(src, dest, state, opts, report) {
-  const prevHash = state.files[dest];
-  const exists = fs.existsSync(dest);
-  const srcHash = sha256(src);
-
-  // 内容已一致：跳过（幂等）
-  if (exists && sha256(dest) === srcHash) {
-    state.files[dest] = srcHash;
-    report.push({ action: 'same', dest });
+function printVerify(result, json) {
+  if (json) {
+    console.log(JSON.stringify({ ok: result.ok, errors: result.errors, warnings: result.warnings }, null, 2));
     return;
   }
-
-  const userModified = exists && prevHash && sha256(dest) !== prevHash;
-
-  if (opts.dryRun) {
-    report.push({ action: 'copy', src, dest, userModified });
-    return;
+  for (const e of result.errors) {
+    console.log(`[FAIL] ${e.code} ${e.file ? e.file + '：' : ''}${e.message}`);
   }
-
-  const dir = path.dirname(dest);
-  fs.mkdirSync(dir, { recursive: true });
-  if (userModified && !opts.force) {
-    fs.copyFileSync(src, dest + '.new');
-    report.push({ action: 'conflict', dest, wrote: dest + '.new' });
+  for (const w of result.warnings) {
+    console.log(`[WARN] ${w.code} ${w.file ? w.file + '：' : ''}${w.message}`);
+  }
+  if (result.ok) {
+    console.log(`通过：0 个错误，${result.warnings.length} 个警告`);
   } else {
-    fs.copyFileSync(src, dest);
-    report.push({ action: 'copy', dest });
+    const codes = [...new Set(result.errors.map((e) => e.code))];
+    console.log(`失败：${result.errors.length} 个错误，${result.warnings.length} 个警告`);
+    for (const code of codes) console.log(`  修复 ${code}：${remediation(code)}`);
   }
-  state.files[dest] = srcHash;
 }
 
-function init(opts) {
-  const root = path.resolve(opts.root);
-  const dataDir = path.join(root, DATA_DIR);
-  const stateFile = path.join(dataDir, 'install-state.json');
-  const assetRoot = resolveAssetRoot();
-
-  console.log(`数据目录：${dataDir}`);
-  console.log(`资产来源：${assetRoot}`);
-  if (opts.dryRun) console.log('（dry-run：不写入任何文件）');
-
-  const state = readState(stateFile);
-  const report = [];
-
-  for (const category of ['references', 'templates', 'hosts']) {
-    const src = path.join(assetRoot, category);
-    if (!fs.existsSync(src)) continue;
-    for (const f of walk(src, category)) {
-      copyWithGuard(f.abs, path.join(dataDir, f.rel), state, opts, report);
+function printDoctor(d) {
+  const { verify: v, global: g, project: p, git } = d;
+  console.log(`全局数据：${g.dataDir}`);
+  console.log(`  references=${g.references} templates=${g.templates} hosts=${g.hosts}`);
+  if (!g.profiles.length) {
+    console.log('  [FAIL] 能力档案：无；修复：npx agent-agt profile init --host <宿主名>');
+  } else {
+    for (const prof of g.profiles) {
+      const tag = prof.confidence === '实测' ? 'OK' : 'WARN';
+      console.log(`  [${tag}] 能力档案 ${prof.name}：confidence=${prof.confidence || '缺失'} max_mode=${prof.maxMode || '缺失'} host_version=${prof.hostVersion || '缺失'}`);
     }
   }
-
-  // 能力档案目录：只建目录，绝不覆盖
-  if (!opts.dryRun) {
-    fs.mkdirSync(path.join(dataDir, '能力档案'), { recursive: true });
-    const next = {
-      version: PKG.version,
-      dataDir,
-      installedAt: new Date().toISOString(),
-      files: state.files,
-    };
-    fs.writeFileSync(stateFile, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  if (g.profiles.some((x) => x.confidence !== '实测')) {
+    console.log('  修复未实测档案：按 P1-P6 探测后把 confidence 改为 实测');
   }
 
-  const copied = report.filter((r) => r.action === 'copy').length;
-  const same = report.filter((r) => r.action === 'same').length;
-  const conflicts = report.filter((r) => r.action === 'conflict');
-  if (opts.dryRun) {
-    console.log(`\n将复制/覆盖 ${copied} 个文件，跳过未变更 ${same} 个（未写入任何文件）`);
+  console.log(`项目骨架：${p.dir}`);
+  console.log(`  ${p.exists ? '[OK] 已初始化' : '[FAIL] 未初始化；修复：npx agent-agt project init'}`);
+  for (const [name, ok] of Object.entries(p.dirs)) {
+    console.log(`  ${ok ? '[OK]' : '[FAIL]'} ${name}`);
+  }
+  console.log(`git：${git.repo ? `[OK] HEAD ${git.head || '(无提交)'}` : '[WARN] 非 git 仓库，commit 无法校验'}`);
+
+  if (v.errors.length || v.warnings.length) {
+    console.log('');
+    printVerify(v, false);
   } else {
-    console.log(`\n完成：复制/覆盖 ${copied} 个文件，跳过未变更 ${same} 个`);
+    console.log('校验：通过（0 个错误，0 个警告）');
   }
-  if (conflicts.length) {
-    console.log(`注意：${conflicts.length} 个文件被本地修改过，已写入 .new 备份，未覆盖：`);
-    for (const c of conflicts) console.log(`  - ${c.wrote}`);
-  }
-
-  console.log(`
-共享数据安装完成。Skill 不在这里安装，请用上游安装器：
-
-  npx skills add ${SKILLS_REPO} -g -a trae-cn
-  gh skill install ${SKILLS_REPO} --scope user --agent trae-cn
-
-卸载同样交给上游：npx skills remove --global -a trae-cn agent-agt-*
-
-首次使用前需要一份能力档案（~/${DATA_DIR}/能力档案/<host>.md）。
-可参考 ~/${DATA_DIR}/hosts/ 下预置档案或 能力档案-模板.md；confidence 非「实测」时需确认。
-
-请选择（可直接回复序号，或自由输入）：
-  1. 立即初始化测试：由 Agent 按 P1-P6 探测（会 spawn 若干子代理）
-  2. 触发 L4 时再测试：第一次多轨任务前再问
-  3. 其它：请直接说明（如指定已有档案路径、改写已有档案、先不测）
-
-Agent 会在下次对话中读取本提示；安装器不代替你做选择。`);
 }
 
 function main() {
-  let opts;
+  let parsed;
   try {
-    opts = parseArgs(process.argv.slice(2));
+    parsed = parseArgs(process.argv.slice(2));
   } catch (e) {
     console.error(e.message);
     usage();
-    process.exit(1);
+    process.exit(2);
   }
-  if (opts.cmd === 'help') return usage();
-  if (opts.cmd !== 'init') {
-    usage();
-    process.exit(1);
-  }
+
+  const { cmd, sub, opts } = parsed;
+
   try {
-    init(opts);
+    if (cmd === 'help') {
+      usage();
+      return;
+    }
+
+    if (cmd === 'init') {
+      const home = path.resolve(opts.root || opts.home || os.homedir());
+      console.log(`数据目录：${path.join(home, '.agent-agt')}`);
+      const { assetRoot, report } = installShared({ home, dryRun: !!opts['dry-run'], force: !!opts.force });
+      console.log(`资产来源：${assetRoot}`);
+      const copied = report.filter((r) => r.action === 'copy').length;
+      const same = report.filter((r) => r.action === 'same').length;
+      const conflicts = report.filter((r) => r.action === 'conflict');
+      if (opts['dry-run']) console.log(`\n将复制/覆盖 ${copied} 个文件，跳过未变更 ${same} 个（未写入任何文件）`);
+      else console.log(`\n完成：复制/覆盖 ${copied} 个文件，跳过未变更 ${same} 个`);
+      for (const c of conflicts) console.log(`注意：${c.dest} 被本地修改过，已写入 ${c.wrote}，未覆盖`);
+      console.log(`
+下一步：
+  npx agent-agt profile init --host <宿主名>   # 生成能力档案（未验证）
+  npx agent-agt project init                  # 在项目根创建 .agent-agt/ 骨架
+  npx agent-agt verify --quick               # 写代码前自检`);
+      return;
+    }
+
+    if (cmd === 'project' && sub === 'init') {
+      const root = resolveRoot(opts);
+      const r = projectInit({ root });
+      console.log(`项目骨架：${r.dataDir}`);
+      console.log(`新建 ${r.created.length} 个目录，已存在 ${r.skipped.length} 个`);
+      for (const d of r.created) console.log(`  + ${path.relative(root, d)}`);
+      return;
+    }
+
+    if (cmd === 'profile' && sub === 'init') {
+      const home = resolveHome(opts);
+      const r = profileInit({ home, host: opts.host || 'agents', force: !!opts.force });
+      if (r.exists) {
+        console.log(`能力档案已存在，未覆盖：${r.path}`);
+        console.log('如需覆盖：npx agent-agt profile init --host ' + (opts.host || 'agents') + ' --force');
+      } else {
+        console.log(`已生成能力档案：${r.path}`);
+        console.log('confidence=未验证；L4 前须按 P1-P6 探测并改为 实测');
+      }
+      return;
+    }
+
+    if (cmd === 'new') {
+      if (!sub) throw new Error('new 缺少类型：card/task/contract/relay/receipt/snapshot/handover');
+      const root = resolveRoot(opts);
+      const r = newFile({ root, kind: sub, opts });
+      console.log(`已生成：${r.rel}`);
+      return;
+    }
+
+    if (cmd === 'record') {
+      const root = resolveRoot(opts);
+      const r = record({ root, opts });
+      console.log(`已追加台账条目：${r.id}`);
+      console.log(`文件：${path.relative(root, r.file)}`);
+      return;
+    }
+
+    if (cmd === 'verify') {
+      const root = resolveRoot(opts);
+      const home = resolveHome(opts);
+      const all = !!opts.all;
+      const result = verify({ root, home, all, host: opts.host });
+      printVerify(result, !!opts.json);
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
+
+    if (cmd === 'doctor') {
+      const root = resolveRoot(opts);
+      const home = resolveHome(opts);
+      const d = doctor({ root, home });
+      if (opts.json) console.log(JSON.stringify(d, null, 2));
+      else printDoctor(d);
+      if (!d.verify.ok) process.exitCode = 1;
+      return;
+    }
+
+    throw new Error(`未知命令：${cmd}${sub ? ' ' + sub : ''}`);
   } catch (e) {
-    console.error(`安装失败：${e.message}`);
-    process.exit(1);
+    console.error(`失败：${e.message}`);
+    process.exitCode = 1;
   }
 }
 
-main();
+if (require.main === module) main();
+
+module.exports = { parseArgs, main };

@@ -1,7 +1,7 @@
 ---
 name: agent-agt-track
 description: Agent-Agt 轨道。被仲裁者以一次性子代理派发时激活：只读指定契约，在自身 scope 内执行一次，写回执文件，只返回一行指针。不读取其他契约、不运行 git、不越界、不做决策。
-version: 3.2.1
+version: 3.3.0
 ---
 
 # Agent-Agt 轨道（track）
@@ -13,6 +13,19 @@ version: 3.2.1
 1. 契约路径（例如 `.agent-agt/契约/第1轮/T-A-v1.md`）
 2. 回执路径（例如 `.agent-agt/回执/第1轮/T-A-v1.md`）
 3. 返回格式：`T-A ok <产物路径>`
+
+## 前置自检
+
+执行前运行一次只读自检：
+
+```powershell
+npx agent-agt verify --quick
+```
+
+- 非零退出 → 返回 `T-A blocked <回执路径>`，写明失败项与修复命令
+- 回执可用 `npx agent-agt new receipt --contract <契约路径>` 生成骨架，再按契约填正文
+- `verify --quick` 只读，不写文件、不运行 git，不违反本轨红线
+- 收尾前可运行 `npx agent-agt verify --all` 检查字段完整性；它只报错，不代替你写回执
 
 ## 执行流程
 

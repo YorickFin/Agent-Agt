@@ -36,6 +36,43 @@ npx agent-agt@latest init
 | `--force` | 覆盖用户改过的文件（默认写 `.new`，不覆盖） |
 | `--help` | 显示帮助 |
 
+### 项目级护栏（3.3.0）
+
+纯文档约束无法阻止 Agent 跳过初始化。3.3.0 起 CLI 提供可执行校验，Skill 在写操作前必须运行：
+
+```powershell
+npx agent-agt verify --quick
+```
+
+新项目首次进入：
+
+```powershell
+npx agent-agt project init                          # 创建项目 .agent-agt/ 骨架
+npx agent-agt profile init --host <宿主名>           # 生成能力档案（confidence: 未验证）
+```
+
+生成元文件与记录：
+
+```powershell
+npx agent-agt new card --mode L3
+npx agent-agt new task --task my-task --mode L3
+npx agent-agt new contract --track T-A --round 1 --version v1 --scope "src/a/**"
+npx agent-agt new relay --contract .agent-agt/契约/第1轮/T-A-v1.md
+npx agent-agt new receipt --contract .agent-agt/契约/第1轮/T-A-v1.md
+npx agent-agt new snapshot --round 1 --batch 1
+npx agent-agt new handover --stage 收尾 --event 收尾
+npx agent-agt record --mode L0 --need "改动说明"
+```
+
+收尾前全量校验：
+
+```powershell
+npx agent-agt verify --all
+npx agent-agt doctor
+```
+
+`verify` 检查必填字段、命名、ID、占位符、绝对路径、越界产物、契约版本、`handover_version` 与台账 commit；错误导致非零退出。**限制**：CLI 不能阻止 Agent 直接写文件，也不能强制 Agent 调用；真正的强制依赖各宿主规则里写明「写操作前先 `verify --quick`」。只支持 `AGENTS.md` 的宿主，请把上面四条命令原样写进项目规则。
+
 卸载 Skill 交给上游：
 
 ```powershell
@@ -88,6 +125,7 @@ test-docs/    # 测试模版、报告、评估
 
 ## 状态
 
+- v3.3.0：CLI 增加项目级护栏（project init / profile init / new / record / verify / doctor），三个 Skill 写入前置自检；仍不装 git 钩子、不改 CI
 - v3.2.1：首次通过 GitHub Actions OIDC 发布，验证 Agent-Agt 的 Trusted Publisher
 - v3.2.0：项目更名 Agent-Agt；npm 包、Skill 名与共享数据目录同步改为 `agent-agt` / `agent-agt-*` / `.agent-agt`
 - v3.1.0：Skill 安装/更新/卸载交给上游 `npx skills` 或 `gh skill`；本仓库 CLI 只安装共享数据（references / templates / hosts），不建链接、不删除文件

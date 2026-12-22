@@ -1,7 +1,7 @@
 ---
 name: agent-agt-arbiter
 description: Agent-Agt 仲裁者。用户明确要求并行/拆轨，或单轨 Skill 移交 L4 时激活。负责能力档案校验、写任务卡/分流卡/契约、分批派发一次性子代理轨道、收集指针、越界扫描、实检、落快照、统一提交与收尾路由。不亲自写业务代码、不代写回执。
-version: 3.2.1
+version: 3.3.0
 ---
 
 # Agent-Agt 仲裁者（arbiter）
@@ -13,6 +13,16 @@ version: 3.2.1
 - `~/.agent-agt/templates/`
 - `~/.agent-agt/能力档案/<host>.md`（全局）
 - `.agent-agt/能力档案.md`（可选项目覆盖）
+
+## 前置自检（强制）
+
+- 每轮派发前运行 `npx agent-agt verify --quick`；**非零退出即停止**，不得派发
+- 能力档案 `confidence` 不是 `实测` → 不得进入 L4，先让用户完成 P1-P6 探测
+- 契约与转达用 CLI 生成，避免手抄漏字段：
+  - `npx agent-agt new contract --track T-A --round 1 --version v1 --scope "src/a/**"`
+  - `npx agent-agt new relay --contract .agent-agt/契约/第1轮/T-A-v1.md`
+- 收尾用 `npx agent-agt new snapshot` 与 `npx agent-agt new handover`
+- 收尾前 `npx agent-agt verify --all`；有错误不得宣称完成
 
 ## 工作流
 

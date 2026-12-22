@@ -38,7 +38,24 @@ node --check packages/cli/index.js
 node packages/cli/index.js --help
 node packages/cli/index.js init --root "$env:TEMP\agt-v3-test"
 node packages/cli/index.js init --root "$env:TEMP\agt-v3-test" --force
+node --test packages/cli/test/cli.test.js
 ```
+
+CLI 护栏的本地冒烟（全部在临时目录，不触碰真实 `~/.agent-agt`）：
+
+```powershell
+$t = Join-Path $env:TEMP "agt-v3-guard"
+$h = Join-Path $t "home"
+$p = Join-Path $t "proj"
+node packages/cli/index.js init --root $h
+node packages/cli/index.js profile init --home $h --host trae-cn
+node packages/cli/index.js project init --root $p
+node packages/cli/index.js verify --quick --root $p --home $h
+node packages/cli/index.js new card --mode L2 --root $p
+node packages/cli/index.js verify --all --json --root $p --home $h
+```
+
+注意：PowerShell 的 `$HOME` 是只读变量，测试脚本不要用 `$home` 作变量名。
 
 Skill 安装不在本仓库校验范围内，冒烟时可用上游命令（本地目录也可）：
 

@@ -361,6 +361,41 @@ date: 2026-11-18
   assert.ok(codes.includes('PLACEHOLDER_LEFT'), codes.join(','));
 });
 
+test('同一任务的分流卡与台账同号不算重复', () => {
+  const s = setup();
+  cleanProject(s);
+  w(s.proj, '.agent-agt/单轨/台账/2026-11.md', `## S-20261118-001 · 2026-11-18 10:00 · L3
+
+- 需求：实现 sum
+- 目标 / 非目标：实现 sum；不改其他文件
+- 改动：src/a/sum.js
+- 证据：node --test test/a/sum.test.js → 退出码 0
+- 结论：完成
+- commit：\`358b5f5\`
+`);
+  const v = json(['verify', '--all', '--root', s.proj, '--home', s.home], s.proj);
+  const codes = v.errors.map((e) => e.code);
+  assert.ok(!codes.includes('ID_DUPLICATE'), codes.join(','));
+});
+
+test('坏样例：同一台账内 ID 重复', () => {
+  const s = setup();
+  cleanProject(s);
+  const entry = `## S-20261118-006 · 2026-11-18 10:00 · L0
+
+- 需求：测试
+- 目标 / 非目标：无；无
+- 改动：无
+- 证据：无
+- 结论：完成
+- commit：\`358b5f5\`
+`;
+  w(s.proj, '.agent-agt/单轨/台账/2026-11.md', entry + '\n' + entry);
+  const v = json(['verify', '--all', '--root', s.proj, '--home', s.home], s.proj);
+  const codes = v.errors.map((e) => e.code);
+  assert.ok(codes.includes('ID_DUPLICATE'), codes.join(','));
+});
+
 test('坏样例：交接手册版本错配与 scope 相交', () => {
   const s = setup();
   cleanProject(s);

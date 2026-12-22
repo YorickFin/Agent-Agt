@@ -382,31 +382,32 @@ function checkIds(docs, add, warn) {
   const seen = new Map();
   const byStamp = new Map();
 
-  const push = (id, rel) => {
+  // 协议：台账条目与分流卡共用同一当日序列，同号表示同一任务，
+  // 只有同类型内重复才算错误（同一任务可有一张分流卡 + 一条台账）。
+  const push = (id, rel, kind) => {
     const m = /^S-(\d{8})-(\d{3})$/.exec(id);
     if (!m) return;
-    if (seen.has(id)) add('ID_DUPLICATE', rel, `ID 重复：${id}（另见 ${seen.get(id)}）`);
-    else seen.set(id, rel);
-    if (!byStamp.has(m[1])) byStamp.set(m[1], []);
-    byStamp.get(m[1]).push(Number(m[2]));
+    const key = `${kind}:${id}`;
+    if (seen.has(key)) add('ID_DUPLICATE', rel, `ID 重复：${id}（另见 ${seen.get(key)}）`);
+    else seen.set(key, rel);
+    if (!byStamp.has(m[1])) byStamp.set(m[1], new Set());
+    byStamp.get(m[1]).add(Number(m[2]));
   };
 
   for (const d of docs) {
     if (d.kind === 'card') {
       const m = /^分流卡\/(S-\d{8}-\d{3})\.md$/.exec(d.rel);
-      if (m) push(m[1], d.rel);
+      if (m) push(m[1], d.rel, 'card');
     }
     if (d.kind === 'ledger') {
-      for (const e of parseLedgerEntries(d.text)) push(e.id, d.rel);
+      for (const e of parseLedgerEntries(d.text)) push(e.id, d.rel, 'ledger');
     }
   }
 
-  for (const [stamp, seqs] of byStamp) {
-    const sorted = [...seqs].sort((a, b) => a - b);
+  for (const [stamp, seqSet] of byStamp) {
+    const sorted = [...seqSet].sort((a, b) => a - b);
     for (let i = 1; i < sorted.length; i++) {
-      if (sorted[i] === sorted[i - 1]) {
-        // 重复已在 seen 中报错
-      } else if (sorted[i] > sorted[i - 1] + 1) {
+      if (sorted[i] > sorted[i - 1] + 1) {
         warn('ID_GAP', '台账/分流卡', `${stamp} 序号不连续：${sorted[i - 1]} → ${sorted[i]}（可能被已删除的分流卡占用）`);
       }
     }
